@@ -342,6 +342,7 @@ struct iperf_test
 #endif // HAVE_SSL
 
     /* boolean variables for Options */
+    int       quic;                             /* --quic */
     int       daemon;                           /* -D option */
     int       one_off;                          /* -1 option */
     int       no_delay;                         /* -N option */
@@ -483,5 +484,13 @@ extern int gerror; /* error value from getaddrinfo(3), for use in internal error
 
 /* In Reverse mode, maximum number of packets to wait for "accept" response - to handle out of order packets */
 #define MAX_REVERSE_OUT_OF_ORDER_PACKETS 2
+enum {
+    Ptcp  = 1,
+    Pudp  = 2,
+#if defined(HAVE_SCTP_H)
+    Psctp = 3,
+#endif
+    Pquic = 4  /* NEW */
+};
 
 #endif /* !__IPERF_H */

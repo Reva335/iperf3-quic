@@ -74,6 +74,7 @@
 #include "iperf_tcp.h"
 #include "iperf_time.h"
 #include "iperf_udp.h"
+#include "iperf_quic.h"   // forquic
 #if defined(HAVE_SCTP_H)
 #include "iperf_sctp.h"
 #endif /* HAVE_SCTP_H */
@@ -1093,6 +1094,7 @@ iperf_parse_arguments(struct iperf_test *test, int argc, char **argv)
         {"server", no_argument, NULL, 's'},
         {"client", required_argument, NULL, 'c'},
         {"udp", no_argument, NULL, 'u'},
+        {"quic", no_argument, NULL, 'q'},
         {"bitrate", required_argument, NULL, 'b'},
         {"bandwidth", required_argument, NULL, 'b'},
 	{"server-bitrate-limit", required_argument, NULL, OPT_SERVER_BITRATE_LIMIT},
@@ -1197,7 +1199,7 @@ iperf_parse_arguments(struct iperf_test *test, int argc, char **argv)
     FILE *ptr_file;
 #endif /* HAVE_SSL */
 
-    while ((flag = getopt_long(argc, argv, "p:f:i:D1VJvsc:ub:t:n:k:l:P:Rw:B:M:N46S:L:ZO:F:A:T:C:dI:mhX:", longopts, NULL)) != -1) {
+    while ((flag = getopt_long(argc, argv, "p:f:i:D1VJvsc:ub:t:n:k:l:P:RwqB:M:N46S:L:ZO:F:A:T:C:dI:mhX:", longopts, NULL)) != -1) {
         switch (flag) {
             case 'p':
 		portno = atoi(optarg);
@@ -1289,6 +1291,9 @@ iperf_parse_arguments(struct iperf_test *test, int argc, char **argv)
             case 'u':
                 set_protocol(test, Pudp);
 		client_flag = 1;
+                break;
+            case 'q':
+                set_protocol(test, Pquic);
                 break;
             case OPT_SCTP:
 #if defined(HAVE_SCTP_H)
@@ -1823,19 +1828,21 @@ iperf_parse_arguments(struct iperf_test *test, int argc, char **argv)
     }
 
     if (blksize == 0) {
-	if (test->protocol->id == Pudp)
+	if (test->protocol->id == Pudp || test->protocol->id == Pquic)
 	    blksize = 0;	/* try to dynamically determine from MSS */
 	else if (test->protocol->id == Psctp)
 	    blksize = DEFAULT_SCTP_BLKSIZE;
 	else
 	    blksize = DEFAULT_TCP_BLKSIZE;
+    if (test->protocol->id == Pquic)
+        blksize = DEFAULT_UDP_BLKSIZE; 
     }
-    if ((test->protocol->id != Pudp && blksize <= 0)
+    if ((test->protocol->id != Pudp && test->protocol->id != Pquic && blksize <= 0)
 	|| blksize > MAX_BLOCKSIZE) {
 	i_errno = IEBLOCKSIZE;
 	return -1;
     }
-    if (test->protocol->id == Pudp &&
+    if ((test->protocol->id == Pudp|| test->protocol->id == Pquic) &&
 	(blksize > 0 &&
 	    (blksize < MIN_UDP_BLOCKSIZE || blksize > MAX_UDP_BLOCKSIZE))) {
 	i_errno = IEUDPBLOCKSIZE;
@@ -1844,7 +1851,9 @@ iperf_parse_arguments(struct iperf_test *test, int argc, char **argv)
     test->settings->blksize = blksize;
 
     if (!rate_flag)
-	test->settings->rate = test->protocol->id == Pudp ? UDP_RATE : 0;
+    test->settings->rate =
+        (test->protocol->id == Pudp || test->protocol->id == Pquic) ? UDP_RATE : 0;
+
 
     /* if no bytes or blocks specified, nor a duration_flag, and we have -F,
     ** get the file-size as the bytes count to be transferred
@@ -2338,8 +2347,10 @@ send_parameters(struct iperf_test *test)
 	    cJSON_AddTrueToObject(j, "tcp");
 	else if (test->protocol->id == Pudp)
 	    cJSON_AddTrueToObject(j, "udp");
-        else if (test->protocol->id == Psctp)
-            cJSON_AddTrueToObject(j, "sctp");
+    else if (test->protocol->id == Psctp)
+        cJSON_AddTrueToObject(j, "sctp");
+    else if (test->protocol->id == Pquic) 
+        cJSON_AddTrueToObject(j, "quic");
 	cJSON_AddNumberToObject(j, "omit", test->omit);
 	if (test->server_affinity != -1)
 	    cJSON_AddNumberToObject(j, "server_affinity", test->server_affinity);
@@ -2453,8 +2464,10 @@ get_parameters(struct iperf_test *test)
 	    set_protocol(test, Ptcp);
 	if ((j_p = iperf_cJSON_GetObjectItemType(j, "udp", cJSON_True)) != NULL)
 	    set_protocol(test, Pudp);
-        if ((j_p = iperf_cJSON_GetObjectItemType(j, "sctp", cJSON_True)) != NULL)
-            set_protocol(test, Psctp);
+    if ((j_p = iperf_cJSON_GetObjectItemType(j, "sctp", cJSON_True)) != NULL)
+        set_protocol(test, Psctp);
+    if ((j_p = iperf_cJSON_GetObjectItemType(j, "quic", cJSON_True)) != NULL)
+        set_protocol(test, Pquic);
 	if ((j_p = iperf_cJSON_GetObjectItemType(j, "omit", cJSON_Number)) != NULL)
 	    test->omit = j_p->valueint;
 	if ((j_p = iperf_cJSON_GetObjectItemType(j, "server_affinity", cJSON_Number)) != NULL)
@@ -3192,6 +3205,26 @@ iperf_defaults(struct iperf_test *testp)
     udp->init = iperf_udp_init;
     SLIST_INSERT_AFTER(tcp, udp, protocols);
 
+        // === QUIC protocol (new) ===
+    struct protocol *quic = protocol_new();
+    if (!quic) {
+        protocol_free(udp);
+        protocol_free(tcp);
+        return -1;
+    }
+
+    quic->id   = Pquic;
+    quic->name = "QUIC";
+    quic->accept  = iperf_quic_accept;   // stub or real
+    quic->listen  = iperf_quic_listen;   // stub or real
+    quic->connect = iperf_quic_connect;  // stub or real
+    quic->send    = iperf_quic_send;     // stub or real
+    quic->recv    = iperf_quic_recv;     // stub or real
+    quic->init    = iperf_quic_init;     // stub or real
+
+    SLIST_INSERT_AFTER(udp, quic, protocols);
+
+
     set_protocol(testp, Ptcp);
 
 #if defined(HAVE_SCTP_H)
@@ -3211,7 +3244,7 @@ iperf_defaults(struct iperf_test *testp)
     sctp->recv = iperf_sctp_recv;
     sctp->init = iperf_sctp_init;
 
-    SLIST_INSERT_AFTER(udp, sctp, protocols);
+    SLIST_INSERT_AFTER(quic, sctp, protocols);
 #endif /* HAVE_SCTP_H */
 
     testp->on_new_stream = iperf_on_new_stream;
